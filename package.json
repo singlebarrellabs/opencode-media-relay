@@ -1,0 +1,36 @@
+{
+  "name": "opencode-media-input",
+  "version": "0.1.0",
+  "description": "OpenCode v2 plugin: deliver audio and video attachments to media-capable models.",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "files": [
+    "src",
+    "docs",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:e2e": "node test/e2e/run.mjs",
+    "lint": "biome check . && markdownlint-cli2 \"**/*.md\" \"#node_modules/**\" \"#dist/**\" \"#.git/**\"",
+    "lint:fix": "biome check --write . && markdownlint-cli2 --fix \"**/*.md\" \"#node_modules/**\" \"#dist/**\" \"#.git/**\"",
+    "check": "./node_modules/.bin/biome check . && ./node_modules/.bin/markdownlint-cli2 \"**/*.md\" \"#node_modules/**\" \"#dist/**\" \"#.git/**\" && ./node_modules/.bin/tsc --noEmit && ./node_modules/.bin/vitest run && node test/e2e/run.mjs"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "@opencode/plugin": "2.5.1"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.11",
+    "@types/node": "^26.6.6",
+    "markdownlint-cli2": "^0.25.0",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.0"
+  }
+}

@@ -184,16 +184,16 @@ used.
 Options are validated in `setup`; invalid values fall back to defaults so a bad
 configuration cannot prevent OpenCode from loading other plugins.
 
-| Option | Default | Valid range / meaning |
-| --- | --- | --- |
-| `maxItemBytes` | `20971520` | Raw bytes, `1024` to `37500000`; keeps base64 under 50 MB |
-| `maxRequestBytes` | `20971520` | Raw bytes per primary request, `1024` to `37500000` |
-| `maxItemsPerRequest` | `8` | Integer, `1` to `64` |
-| `providerIDs` | `["opencode-go"]` | Provider IDs allowed to receive rewritten media parts |
+- `maxItemBytes`, default `20971520`: raw bytes, `1024` to `37500000`; keeps
+  base64 under 50 MB.
+- `maxRequestBytes`, default `20971520`: raw bytes per primary request, `1024`
+  to `37500000`.
+- `maxItemsPerRequest`, default `8`: integer, `1` to `64`.
+- `providerIDs`, default `["opencode-go"]`: provider IDs allowed to receive
+  rewritten media parts.
 
-The e2e wire-shape test is a release gate for the `providerIDs` default:
-implementation keeps the default allowlist empty until that test passes, then
-sets `["opencode-go"]` before shipping. There is no capability-gate override, no
+The e2e wire-shape test passes against the installed binary; the shipped
+default allowlist is `["opencode-go"]`. There is no capability-gate override, no
 debug file logging, and no template option in the first release; the wire shape
 is fixed to the verified provider format above.
 
@@ -206,11 +206,12 @@ All persisted plugin state rides in message or tool metadata under the key
 interface MediaRef {
   v: 1;
   kind: "audio" | "video";
-  uri: string;          // file: URL, absolute path as file: URL, or data: URL
-  mime: string;         // sniffed media type, never taken from filename
-  name?: string;        // sanitized basename, max 80 characters
-  bytes: number;        // raw size at capture time
-  mtimeMs?: number;     // file refs only; guards against silent replacement
+  uri: string; // file: URL or data: URL
+  mime: string; // sniffed media type, never taken from filename
+  name?: string; // sanitized basename, max 80 characters
+  bytes: number; // raw size at capture time
+  mtimeMs?: number; // file refs only; guards against silent replacement
+  sha256?: string; // read file refs only; binds delivery to stock result bytes
 }
 ```
 
@@ -220,12 +221,17 @@ interface MediaRef {
 - Read-wrapper refs are stored in the tool result metadata, which OpenCode
   persists in tool state.
 - File refs do not copy bytes into session storage. Bytes are re-read at request
-  time after checking `size` and `mtimeMs` against the captured values.
-  Inline `data:` attachments keep their data URL in the ref because they have no
-  other durable source; the capture budget bounds them.
-- If a referenced file is missing, larger, or has a different `mtimeMs`, that
-  ref is not delivered and produces an explanatory note for the outgoing request
-  only. The persisted message is untouched.
+  time after checking `size`, `mtimeMs`, sniffed kind/MIME, and the recorded
+  SHA-256 digest against the captured values. Persisted file refs require a
+  valid digest; hashless file refs are dropped on normalization and fail closed
+  at guard and load time.
+- Inline `data:` attachments keep their data URL in the ref because they have no
+  other durable source. Media bytes are therefore persisted in OpenCode session
+  metadata, bounded by `maxItemBytes` and `maxRequestBytes`, and removed when the
+  session or its metadata is deleted; the plugin keeps no separate byte copy.
+- If a referenced file is missing, larger, or has a different `mtimeMs` or
+  digest, that ref is not delivered and produces an explanatory note for the
+  outgoing request only. The persisted message is untouched.
 
 ## Capture
 
@@ -238,21 +244,27 @@ files: at most `maxItemsPerRequest` captured entries and at most
 
 For each file:
 
-1. Resolve a `file:` URL or `data:` URL; ignore unsupported URL schemes. For an
-   inline `data:` URL, estimate decoded size before accepting it.
-2. Read at most a 64-byte header from a regular file (never the whole file here)
-   and sniff audio/video magic bytes. PDFs (`%PDF`), the four native image
-   types, text, and unknown data are always left in `files` untouched.
-3. If the item is audio/video, within `maxItemBytes`, and within the capture
+1. Inspect only inline `data:` URLs; leave `file:` and other URL schemes in
+   `files` untouched, so the prompt hook never opens a filesystem path. Estimate
+   decoded size and sniff audio/video magic bytes from the header only.
+2. PDFs (`%PDF`), native images including AVIF/HEIC, text, and unknown data are
+   always left in `files` untouched.
+3. If the item is audio/video within `maxItemBytes` and within the capture
    budget, remove that entry from `event.prompt.files` so OpenCode does not emit
    its unsupported-binary note, and append a `MediaRef` to
    `event.metadata.mediaInput`, preserving any existing metadata. Prompt text
    and mention offsets are not edited.
-4. Oversized, over-budget, or unreadable media stays in `files` and follows
-   OpenCode's normal path.
+4. If the item is audio/video but over `maxItemBytes` or the capture budget,
+   also remove it from `files` and append a bounded note (keyed by a URI hash
+   for idempotency; extra files past the note cap collapse into one aggregate
+   note) to `event.metadata.mediaInputNotes`, delivered only in outgoing
+   requests, so no stock path can carry the bytes past the limits.
+5. Malformed or non-data entries stay in `files` untouched.
 
-The hook is idempotent: a retried admission with existing refs for the same URI
-does not duplicate them. It writes no files and makes no network calls.
+OpenCode `2.5.1` delivers prompt file attachments as `data:` URLs, as observed
+by the end-to-end tests. The hook is idempotent: a retried admission with
+existing refs or notes for the same URI does not duplicate them. It writes no
+files and makes no network calls.
 
 ### Built-in read tool
 
@@ -261,28 +273,41 @@ other properties, schema, options, and permission behavior:
 
 1. Call the original `execute` first with the unchanged input. Text, images,
    PDFs, directories, missing files, permission denials, and external-directory
-   checks therefore behave exactly as stock OpenCode.
-2. Only if the original call fails, inspect the requested path. Resolve relative
-   paths against the session's current location directory
-   (`Session.Info.location.directory` from `ctx.session.get`), open the target
-   read-only, confirm a regular file, and read a 64-byte header.
-3. If the target is not sniffed audio/video, or is over `maxItemBytes`,
-   rethrow the original error unchanged.
-4. If the target is sniffed audio/video within `maxItemBytes` and the original
-   error matches OpenCode `2.5.1`'s unsupported-binary failure for such a file,
-   return a successful result shaped to the installed `read` tool's declared
-   output schema with:
-   - model-visible content: one bounded note, for example
+   checks therefore use stock OpenCode behavior; thrown errors propagate
+   unchanged and never trigger a plugin file read.
+2. OpenCode `2.5.1`'s read tool returns a native audio/video media result
+   (`output.type: "media"` and a file content item). For other results,
+   including PDFs, images, text, directories, and unsupported-media text,
+   return the original result unchanged. There is no error-text matching.
+3. For a native audio/video result, the result's inline `data:` URL is the
+   authoritative, stock-authorized bytes: check its sniffed kind, MIME, and
+   size, and compute a SHA-256 digest. Derive a file ref from the result file
+   path (or requested relative path resolved against the session location) only
+   when its header kind, MIME, and size match the stock bytes, and attach the
+   digest so delivery verifies the same bytes. When no matching file path
+   exists, store the data-URL ref. A native result with no data URL is declined
+   with a not-delivered note rather than re-opened from disk.
+4. If a native audio/video result cannot be captured (over `maxItemBytes`,
+   missing session, unreadable, or mismatched), replace it with a
+   not-delivered note instead of returning stock bytes.
+5. Otherwise return a successful result matching the installed `read` tool's
+   declared output schema with:
+   - `output`: `{ type: "text", content: <note>, offset: 1 }`;
+   - `content`: one bounded note, for example
      `[audio: clip.wav (audio/wav, 12.5 KB)]`;
-   - result metadata: `{ mediaInput: [ref] }`;
+   - `metadata`: `{ mediaInput: [ref] }`;
    - no inline media bytes.
-5. Record `(sessionID, toolCallID) -> ref` in memory.
+6. Record `(sessionID, toolCallID) -> ref` in memory.
 
 The wrapper never widens access: OpenCode's own read validation and permission
-assertion ran inside the original executor before this interception. Unit tests
-pin the exact unsupported-binary error text and type; any other error is
-re-thrown. The wrapper performs no full-file read until a model request is
-prepared.
+assertion ran inside the original executor, the plugin acts only on the
+resulting native media value, and it never synthesizes media from thrown errors
+or error text. Delivery from a file ref requires both the captured size and
+modification time and the SHA-256 digest of the stock result bytes. Unit tests
+pin the `2.5.1` native-media result shape, error propagation, digest checks, and
+inline-data fallback; e2e tests cover audio, video, PDF pass-through, over-limit
+reads, non-allowlisted providers, and a denied read. The wrapper performs no
+full-file read until a model request is prepared.
 
 ## Capability gate
 
@@ -317,12 +342,11 @@ evaluated per request.
    latest tool results win over older history. Historical media is still
    re-sent while budget remains because chat APIs are stateless; when newer
    media displaces it, older items are downgraded for that outgoing request only.
-4. Check each admitted item's modality gate and file guard (`size`, `mtimeMs`).
-   For an admitted item, generate a deterministic placeholder token from a
-   SHA-256 hash of session, message position or tool call ID, ref identity, and
-   occurrence, and append two text parts in message order: a bounded fallback
-   label (for example `[audio: clip.wav]`) and a token-only part such as
-   `[media-input:1f3a…]`.
+4. Check each admitted item's modality gate, file guard (`size`, `mtimeMs`),
+   and byte/MIME re-sniff. For an admitted item, generate an unpredictable
+   placeholder token from 12 random bytes (`[media-input:<24 hex>]`) and append
+   two text parts in message order: a bounded fallback label (for example
+   `[audio: clip.wav]`) and a token-only part.
 5. For a rejected item, append one sanitized note text part instead.
 6. Read-tool media is added as a synthetic user message after the contiguous
    run of tool-result messages, matching OpenCode's own attachment ordering so
@@ -350,17 +374,13 @@ session, provider, and model:
 
 1. Read `event.request.clone().json()`. On parse or shape failure, leave the
    request untouched.
-2. OpenCode's OpenAI-chat lowering joins all-text user parts into a single
-   string, and leaves mixed content as an array. Handle both:
-   - for array content, replace any content part whose text is exactly a known
-     token, or split a text part containing known token substrings around them;
-   - for string content, split the string around every known token substring
-     and convert that message's `content` to an array of text and media part
-     objects.
-3. For each token, resolve the ref:
-   - re-check the file guard and read bytes from an opened handle, reading at
-     most `maxItemBytes + 1` bytes so a grown file cannot cause an unbounded
-     read; enforce item and request budgets again;
+2. For non-primary requests (`title`, `compaction`, `generate`) or providers
+   outside the allowlist, never resolve tokens: replace every token-shaped
+   substring in text content with `[media not delivered to this request]`.
+3. For primary requests, resolve each token and replace it:
+   - re-check the modality gate, item count and request budget, file guard, and
+     sniffed kind/MIME before reading bytes; read from an opened handle at most
+     `maxItemBytes + 1` bytes so a grown file cannot cause an unbounded read;
    - audio becomes
      `{ type: "input_audio", input_audio: { data: "<base64>", format } }`;
    - video becomes
@@ -372,11 +392,11 @@ session, provider, and model:
    requests are not rebuilt.
 
 Tokens are retained until TTL expiry so a provider retry of the same outgoing
-request rewrites identically. Tokens are deterministic and are completely
-replaced in the final body, so two identical histories produce byte-identical
-rewritten bodies (Q10). Title, compaction, and transient generate requests are
-never rewritten; they never receive tokens because only the `context` hook
-creates them.
+request rewrites identically. Tokens are completely replaced in the final body,
+so two identical histories produce byte-identical rewritten bodies (Q10).
+Title, compaction, and transient generate requests are never media-rewritten;
+any token-shaped text that appears in them is replaced with a not-delivered
+note.
 
 ### Read-ref hydration
 
@@ -391,13 +411,14 @@ does not lose media references for historical read results.
 The sniffer reads only leading bytes and returns an audio or video MIME type, or
 nothing. It recognizes common container signatures:
 
-- audio: WAV, FLAC, Ogg, AIFF, MP4 `M4A`/`M4B`/`M4P`, ADTS AAC, MP3 (ID3 and
-  frame sync), plus other audio signatures only when mapped to a provider
-  format;
-- video: MP4/MOV/3GP via `ftyp` brands, Matroska/WebM, AVI, FLV, MPEG stream,
-  and ASF/WMV.
+- audio: WAV, FLAC, Ogg (Vorbis audio; Theora becomes `video/ogg`), AIFF, MP4
+  `M4A`/`M4B`/`M4P`, ADTS AAC, MP3 (ID3 and frame sync), plus other audio
+  signatures only when mapped to a provider format;
+- video: MP4/MOV/3GP via an allowlist of known video `ftyp` brands, Matroska/WebM,
+  AVI, FLV, MPEG stream, and ASF/WMV.
 
-It explicitly returns nothing for `%PDF`, PNG, JPEG, GIF, WebP, UTF-8 text, and
+It explicitly returns nothing for `%PDF`, PNG, JPEG, GIF, WebP, AVIF/HEIC
+(`ftyp` `avif`/`heic`/`mif1` and other non-video brands), UTF-8 text, and
 unrecognized data. MIME types are always content-derived; filenames and
 extensions never determine the kind. Unrecognized audio/video containers stay
 on OpenCode's normal path rather than guessing.
@@ -420,7 +441,9 @@ The plugin treats media bytes and filenames as data only:
   something a plugin test can prove, so OpenCode's permission system remains
   the enforcement for tool actions.
 - The `read` wrapper runs the stock executor first, so path containment,
-  external-directory checks, and permission decisions are OpenCode's own.
+  external-directory checks, and permission decisions are OpenCode's own. It
+  acts only on a successful native media result and never re-reads based on
+  thrown errors or error text.
 
 A model may still be influenced by content inside media, just as by tool output
 or attached documents. The boundary instruction, adversarial fixture in Q8, and
@@ -447,8 +470,9 @@ own and does not weaken tool gating.
 - **Plugin reload between capture and request:** prompt refs and read tool refs
   live in OpenCode metadata and are rediscovered; request-time tokens are
   rebuilt by the next context hook.
-- **Attachment over OpenCode's 20 MiB rule:** files over a plugin limit stay on
-  OpenCode's normal path, preserving OpenCode's validation response.
+- **Attachment over a plugin limit:** audio/video entries over a limit are
+  removed from `files` and replaced by a bounded not-delivered note in request
+  context, so stock handling cannot carry the bytes past the limit.
 
 ## Alternatives considered
 
@@ -486,45 +510,47 @@ own and does not weaken tool gating.
 Unit tests (Vitest) cover pure logic and hook handlers with a fake plugin
 context:
 
-- sniffer accept/reject matrix, including explicit `%PDF`, PNG, text, and
-  truncated headers;
+- sniffer accept/reject matrix, including explicit `%PDF`, PNG, AVIF/HEIC,
+  Ogg Theora, MP4 brand allowlist, text, and truncated headers;
 - audio/video part builders and format mapping;
-- prompt hook: captures audio/video, removes only those from `files`, preserves
-  text/metadata, ignores PDF/image/text, enforces idempotency and capture
-  budgets;
-- read wrapper: delegates/propagates for PDF/image/text/missing/oversized and
-  other errors; returns schema-valid synthetic result only for the pinned
-  unsupported-binary audio/video error; records metadata;
+- prompt hook: captures audio/video `data:` URLs, removes only those from
+  `files`, preserves text/metadata, ignores PDF/image/text and `file:` URIs,
+  enforces idempotency and capture budgets, records not-delivered and aggregate
+  notes, skips malformed entries;
+- read wrapper: delegates/propagates for PDF/image/text/missing files and stock
+  errors (including denials mentioning binary), uses stock native media results
+  and inline data-URL fallback, binds file refs with a content digest, declines
+  over-limit or data-less stock results without stock bytes, records metadata;
 - capability gate: missing/empty/text-only/image-only/audio/video combinations;
   provider allowlist;
 - request budgets: newest-first allocation, per-item and total byte/item
   accounting, ordering, notes, historical downgrade;
 - token replacement: string and array `message.content`, exact and substring
-  tokens, audio/video JSON shapes, missing or changed file fallback, retry
-  idempotence, untouched requests on parse failure, deterministic tokens;
-- read-ref hydration and bounded-read behavior on file growth.
+  tokens, audio/video JSON shapes, missing/changed/forged file fallback, retry
+  idempotence, rewrite-time item count and capability recheck, unknown token
+  scrub in string content, array string parts, and text parts, non-primary
+  token scrub, untouched requests on parse failure;
+- persisted ref normalization bounds and media re-sniff and SHA-256 digest
+  verification at guard/load time;
+- read-ref hydration, session/entry caps, and bounded-read behavior on file
+  growth.
 
 End-to-end tests run OpenCode `2.5.1` in an isolated config against a
 loopback-only mock OpenAI-compatible provider and synthetic fixtures generated
 by the test setup (no personal or branded media):
 
-0. Hook-registration canary: load the plugin, run one prompt, and assert the
-   `prompt`, `context`, `http.request`, and `read` tool-transform paths all
-   fire before any feature assertion is accepted.
-1. Configure `opencode-media-input` as a local plugin and a mock model with
-   `capabilities.input: ["text", "image", "audio", "video", "pdf"]`.
-2. Submit prompts with attached WAV, MP4, PDF, PNG, and text fixtures through
-   the V2 session prompt API; capture the mock provider's request JSON.
-3. Ask the model to call `read` on audio, video, and PDF fixtures and capture
-   the follow-up requests.
-4. Run the same PDF/image/text scenarios without the plugin and compare request
-   bodies byte-for-byte.
-5. Add a child session using a different model or PDF-reader agent and verify
-   Q11 isolation.
-6. Add an agent permission fixture with `read` deny/ask rules over audio paths
-   and verify Q12.
-7. Assert Q1–Q12, including that the mock server sees no requests other than
-   the configured provider endpoint and that fixture checksums are unchanged.
+1. Attachments: WAV, MP4, PDF, PNG, and text fixtures; assert `input_audio`,
+   `video_url`, native PDF/image parts, byte-exact audio/video round-trip,
+   untrusted-media note, fixture checksums unchanged, and no placeholder token
+   in any request.
+2. Read tool: audio, video, and PDF reads; assert note results, rewritten media
+   parts, native PDF pass-through, fixture checksums, and no token text.
+3. Pass-through: PDF, PNG, AVIF, and text request bodies identical with and
+   without the plugin, compared with workspace paths normalized.
+4. Capability gate: text-only model gets no audio part and a gate note.
+5. Permission deny: denied audio read delivers no audio part or audio bytes.
+6. Oversized read: over-limit audio read delivers a note and no stock bytes.
+7. Non-allowlisted provider read: audio read delivers a gate note and no audio.
 
 Before completion, run typecheck, lint, markdownlint, unit tests, and e2e tests;
 inspect the final diff; validate OpenCode config and agent permissions; and
