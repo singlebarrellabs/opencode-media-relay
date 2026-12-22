@@ -20,7 +20,7 @@
     "test:e2e": "node test/e2e/run.mjs",
     "lint": "biome check . && markdownlint-cli2 \"**/*.md\" \"#node_modules/**\" \"#dist/**\" \"#.git/**\"",
     "lint:fix": "biome check --write . && markdownlint-cli2 --fix \"**/*.md\" \"#node_modules/**\" \"#dist/**\" \"#.git/**\"",
-    "check": "./node_modules/.bin/biome check . && ./node_modules/.bin/markdownlint-cli2 \"**/*.md\" \"#node_modules/**\" \"#dist/**\" \"#.git/**\" && ./node_modules/.bin/tsc --noEmit && ./node_modules/.bin/vitest run && node test/e2e/run.mjs"
+    "check": "biome check . && markdownlint-cli2 \"**/*.md\" \"#node_modules/**\" \"#dist/**\" \"#.git/**\" && tsc --noEmit && vitest run && node test/e2e/run.mjs"
   },
   "license": "MIT",
   "dependencies": {
