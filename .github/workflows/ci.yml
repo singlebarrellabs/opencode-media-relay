@@ -1,0 +1,369 @@
+name: CI
+
+# CI/CD for opencode-media-relay. This filename is the ONE trusted publisher
+# configured on npm (ci.yml). CI on PRs; publish on push to main (stable) when
+# an unreleased shipping change exists, on v*-beta* tag push (beta
+# prerelease), or on manual dispatch from main (staging beta).
+#
+# Stable version = max(newest stable vX.Y.Z tag, registry latest) + patch, not
+# a possibly-stale package.json, so repeated merges never collide. An
+# intentional minor/major bump in package.json is honored when the tree version
+# is ahead of both baselines.
+#
+# npm trusted publishing (OpenID Connect, OIDC) handles auth. Transient publish
+# failures retry up to 5 attempts; a conflict on latest bumps a patch and
+# retries, bounded at two bumps; beta conflicts fail fast.
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*-beta*"]
+  pull_request:
+    branches: [main]
+  merge_group:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm test
+
+  publish:
+    if: >-
+      github.event_name == 'push' ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+    needs: test
+    runs-on: ubuntu-latest
+    concurrency:
+      group: publish
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      id-token: write # trusted publishing (OIDC)
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+      - name: Determine whether there are unreleased shipping changes
+        id: changes
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          FORCED: ${{ github.event.forced }}
+          BEFORE: ${{ github.event.before }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+
+          emit() {
+            echo "changed=$1" >> "$GITHUB_OUTPUT"
+            echo "$2"
+          }
+
+          if [ "$REF_TYPE" = "tag" ]; then
+            emit true "tag push: publishing"
+            exit 0
+          fi
+
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            emit true "workflow_dispatch: publishing"
+            exit 0
+          fi
+
+          if [ "$FORCED" = "true" ]; then
+            echo "::notice::force push: publishing skipped (the next ordinary push to this branch will publish)"
+            emit false "force push: no publish"
+            exit 0
+          fi
+
+          BASE="$(git describe --tags --abbrev=0 --match 'v*' --exclude 'v*-beta*' 2>/dev/null || true)"
+          if [ -n "$BASE" ]; then
+            echo "Baseline: last stable release tag ${BASE}"
+          else
+            if [ -z "$BEFORE" ] || [ "$BEFORE" = "0000000000000000000000000000000000000000" ]; then
+              emit true "no release tag and no usable before commit: publishing"
+              exit 0
+            fi
+            BASE="$BEFORE"
+            echo "Baseline: no stable release tag yet, using before commit ${BASE}"
+          fi
+
+          if ! git cat-file -e "${BASE}^{commit}" 2>/dev/null; then
+            echo "::error::baseline commit ${BASE} is not in this checkout; actions/checkout needs fetch-depth: 0 with tags"
+            exit 1
+          fi
+
+          changed_paths="$(git diff --no-renames --name-only "$BASE" "$SHA")"
+          echo "Paths changed by ${BASE}..${SHA}:"
+          printf '%s\n' "$changed_paths"
+
+          INERT_DEVDEPS='["@biomejs/biome","@types/node","markdownlint-cli2","vitest"]'
+
+          INERT_DEVDEPS="$(git show "${BASE}:.github/workflows/ci.yml" 2>/dev/null \
+            | sed -n "s/^[[:space:]]*INERT_DEVDEPS='\(.*\)'[[:space:]]*$/\1/p" \
+            | head -n1 || true)"
+          [ -n "$INERT_DEVDEPS" ] || INERT_DEVDEPS='[]'
+
+          pkg_shipping_changed() {
+            local before after
+            # shellcheck disable=SC2016 # jq program is intentionally literal
+            local normalise='del(.version)
+              | if has("devDependencies")
+                then .devDependencies |= with_entries(select(.key as $k | ($inert | index($k)) | not))
+                else . end
+              | if (.devDependencies // {}) == {} then del(.devDependencies) else . end'
+            before="$(git show "${BASE}:package.json" 2>/dev/null | jq -S --argjson inert "$INERT_DEVDEPS" "$normalise")" || return 0
+            after="$(git show "${SHA}:package.json" 2>/dev/null | jq -S --argjson inert "$INERT_DEVDEPS" "$normalise")" || return 0
+            [ "$before" != "$after" ]
+          }
+
+          publish=false
+          while IFS= read -r path; do
+            [ -z "$path" ] && continue
+            case "$path" in
+              package-lock.json|.github/*|test/*|AGENTS.md)
+                echo "  skip:    $path (not in the published package)"
+                ;;
+              package.json)
+                if pkg_shipping_changed; then
+                  echo "  PUBLISH: $path (a shipping field changed)"
+                  publish=true
+                else
+                  echo "  skip:    $path (only version/inert devDependencies changed)"
+                fi
+                ;;
+              *)
+                echo "  PUBLISH: $path"
+                publish=true
+                ;;
+            esac
+          done <<< "$changed_paths"
+
+          emit "$publish" "RESULT: changed=$publish"
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        if: steps.changes.outputs.changed == 'true'
+        with:
+          node-version: 24
+          cache: npm
+          registry-url: https://registry.npmjs.org/
+      - run: npm ci --ignore-scripts
+        if: steps.changes.outputs.changed == 'true'
+        timeout-minutes: 2
+      - name: Determine channel (latest / beta)
+        id: channel
+        if: steps.changes.outputs.changed == 'true'
+        run: |
+          if [[ "${{ github.ref_type }}" == "tag" ]]; then
+            TAG="${GITHUB_REF_NAME#v}"
+            if ! [[ "$TAG" =~ ^[0-9]+\.[0-9]+\.[0-9]+-beta\.[0-9]+$ ]]; then
+              echo "::error::beta tag must be vX.Y.Z-beta.N, got ${GITHUB_REF_NAME}" >&2
+              exit 1
+            fi
+            npm version "$TAG" --no-git-tag-version --no-commit-hooks --ignore-scripts
+            echo "tag=beta" >> "$GITHUB_OUTPUT"
+          elif [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            CUR=$(npm pkg get version | tr -d '"')
+            LAST_BETA=$(npm view opencode-media-relay@beta version --prefer-online 2>/dev/null || true)
+            if [ -n "$LAST_BETA" ]; then
+              LAST_BASE="${LAST_BETA%-beta.*}"
+              NEXT_BASE=$(printf '%s\n' "$CUR" "$LAST_BASE" | sort -V | tail -1)
+              if [ "$NEXT_BASE" = "$LAST_BASE" ] && [ "$NEXT_BASE" != "$CUR" ]; then
+                N="${LAST_BETA##*-beta.}"
+                npm version "${NEXT_BASE}-beta.$((N + 1))" --no-git-tag-version --no-commit-hooks --ignore-scripts
+              else
+                npm version prerelease --preid=beta --no-git-tag-version --no-commit-hooks --ignore-scripts
+              fi
+            else
+              npm version prerelease --preid=beta --no-git-tag-version --no-commit-hooks --ignore-scripts
+            fi
+            echo "tag=beta" >> "$GITHUB_OUTPUT"
+          else
+            LAST_TAG=$(git tag --list 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sed 's/^v//' | sort -V | tail -n1 || true)
+            set +e
+            REG_OUT=$(npm view opencode-media-relay@latest version --prefer-online 2>&1)
+            REG_RC=$?
+            set -e
+            if [ "$REG_RC" -eq 0 ]; then
+              LAST_REG=$(printf '%s\n' "$REG_OUT" | tr -d '"' | tail -n1)
+              if [ -z "$LAST_REG" ]; then
+                echo "::error::registry returned an empty latest version" >&2
+                exit 1
+              fi
+            elif grep -qE 'E404|404 Not Found' <<< "$REG_OUT"; then
+              LAST_REG=""
+              echo "No published latest version; deriving from tags only"
+            else
+              echo "$REG_OUT" >&2
+              echo "::error::could not read the registry latest version; refusing to publish" >&2
+              exit 1
+            fi
+            LAST=$(printf '%s\n%s\n' "$LAST_TAG" "$LAST_REG" | sed '/^$/d' | sort -V | tail -n1)
+            CUR=$(npm pkg get version | tr -d '"')
+            echo "Baseline candidates: tag=${LAST_TAG:-none} registry=${LAST_REG:-none} -> ${LAST:-none}"
+            if [ -n "$LAST" ] && [ "$(printf '%s\n%s' "$CUR" "$LAST" | sort -V | tail -1)" = "$LAST" ]; then
+              if [ "$CUR" != "$LAST" ]; then
+                npm version "$LAST" --no-git-tag-version --no-commit-hooks --ignore-scripts
+              fi
+              npm version patch --no-git-tag-version --no-commit-hooks --ignore-scripts
+            fi
+            echo "tag=latest" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Show derived publishing target
+        if: steps.changes.outputs.changed == 'true'
+        run: 'echo "Derived target: $(npm pkg get version) to tag ${{ steps.channel.outputs.tag }}"'
+      - name: Publish (bump on version conflict, retry transient)
+        id: publish
+        if: steps.changes.outputs.changed == 'true'
+        timeout-minutes: 10
+        run: |
+          tag="${{ steps.channel.outputs.tag }}"
+
+          if [ "$tag" = "latest" ]; then
+            head="$(npm view opencode-media-relay@latest gitHead --prefer-online 2>/dev/null || true)"
+            if [ -n "$head" ] && [ "$head" = "$GITHUB_SHA" ]; then
+              V="$(npm view opencode-media-relay@latest version --prefer-online 2>/dev/null || true)"
+              echo "Already published as $V ($GITHUB_SHA); nothing to publish."
+              echo "version=$V" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+
+          bumps=0
+          attempts=0
+          while [ "$attempts" -lt 5 ]; do
+            attempts=$((attempts + 1))
+            if OUT=$(npm publish --tag "$tag" --provenance --access public --ignore-scripts 2>&1); then
+              echo "$OUT"
+              V="$(npm pkg get version | tr -d '"')"
+              echo "Published $V"
+              echo "version=$V" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if grep -qiE "cannot publish over|previously published|previously staged|npm error code E409" <<< "$OUT"; then
+              if [ "$tag" = "latest" ] && [ "$bumps" -lt 2 ]; then
+                bumps=$((bumps + 1))
+                echo "$OUT" >&2
+                echo "Version conflict — bumping patch and retrying ($bumps/2)" >&2
+                npm version patch --no-git-tag-version --no-commit-hooks --ignore-scripts
+                continue
+              fi
+              echo "$OUT" >&2
+              echo "Version conflict — not retrying" >&2
+              exit 1
+            fi
+            echo "$OUT"
+            echo "Publish failed (transient?), retrying ($attempts/5)..."
+            sleep 3
+          done
+          echo "::error::could not publish after 5 attempts"
+          exit 1
+      - name: Push tag (stable only)
+        id: tag
+        if: steps.changes.outputs.changed == 'true' && steps.channel.outputs.tag == 'latest'
+        run: |
+          V="${{ steps.publish.outputs.version }}"
+          if [ -z "$V" ]; then
+            echo "::error::publish step reported no version" >&2
+            exit 1
+          fi
+          if [ -n "$(git ls-remote --tags origin "refs/tags/v$V")" ]; then
+            echo "Tag v$V already exists; nothing to tag."
+            echo "create=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "published=$V" >> "$GITHUB_OUTPUT"
+          echo "create=true" >> "$GITHUB_OUTPUT"
+          git tag "v$V"
+          git push origin "v$V"
+      - uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3
+        if: steps.changes.outputs.changed == 'true' && steps.channel.outputs.tag == 'latest' && steps.tag.outputs.create == 'true'
+        with:
+          tag_name: v${{ steps.tag.outputs.published }}
+          generate_release_notes: true
+      - uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3
+        if: steps.changes.outputs.changed == 'true' && github.ref_type == 'tag'
+        with:
+          tag_name: ${{ github.ref_name }}
+          generate_release_notes: true
+          prerelease: true
+
+  prerelease:
+    runs-on: ubuntu-latest
+    needs: test
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.draft == false &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.actor != 'dependabot[bot]'
+    concurrency:
+      group: pr-prerelease-${{ github.ref }}
+      cancel-in-progress: true
+    permissions:
+      contents: read
+      id-token: write # trusted publishing (OIDC)
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+          cache: npm
+          registry-url: https://registry.npmjs.org/
+      - run: npm ci --ignore-scripts
+      - name: Compute prerelease version
+        id: version
+        run: |
+          BASE=$(npm pkg get version | tr -d '"')
+          echo "version=${BASE}-beta.${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+      - name: Set version (no git change)
+        run: npm version "${{ steps.version.outputs.version }}" --no-git-tag-version --no-commit-hooks --ignore-scripts
+      - name: Publish beta prerelease
+        timeout-minutes: 5
+        run: |
+          for i in $(seq 1 3); do
+            OUT=$(npm publish --tag beta --provenance --access public --ignore-scripts 2>&1) && { echo "$OUT"; exit 0; }
+            if grep -qiE "cannot publish over|previously published|previously staged|npm error code E409" <<< "$OUT"; then
+              echo "$OUT" >&2
+              echo "Version conflict (workflow re-run) — deduped" >&2
+              exit 0
+            fi
+            echo "$OUT"
+            echo "Publish failed (transient?), retrying ($i/3)..."
+            sleep 3
+          done
+          exit 1
+      - name: Comment version on PR
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        with:
+          script: |
+            const body = `Beta prerelease published: \`${{ steps.version.outputs.version }}\` — installable with \`npm i opencode-media-relay@beta\`.`;
+            const { data: comments } = await github.rest.issues.listComments({
+              owner: context.repo.owner, repo: context.repo.repo, issue_number: context.issue.number
+            });
+            const marker = comments.find(c => c.user.login === 'github-actions[bot]' && c.body.startsWith('Beta prerelease published:'));
+            if (marker) {
+              await github.rest.issues.updateComment({ owner: context.repo.owner, repo: context.repo.repo, comment_id: marker.id, body });
+            } else {
+              await github.rest.issues.createComment({ owner: context.repo.owner, repo: context.repo.repo, issue_number: context.issue.number, body });
+            }
