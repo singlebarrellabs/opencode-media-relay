@@ -176,7 +176,7 @@ read wrapper -> tool metadata (call id) --+
 
 The plugin has one server entrypoint and four small modules:
 
-- **`src/index.ts`** — `Plugin.define({ id: "media.input", setup })`, option
+- **`src/index.ts`** — `Plugin.define({ id: "media.relay", setup })`, option
   validation, hook and tool registration. Owner: plugin maintainer.
 - **`src/media.ts`** — header sniffing, Multipurpose Internet Mail Extensions
   (MIME) allowlist, format mapping, note building, size helpers. Owner: plugin
@@ -211,7 +211,8 @@ is fixed to the verified provider format above.
 ## Metadata records
 
 All persisted plugin state rides in message or tool metadata under the key
-`mediaInput`, as an array of versioned refs:
+`mediaRelay`, as an array of versioned refs (legacy `mediaInput` and
+`mediaInputNotes` keys are read as a fallback):
 
 ```ts
 interface MediaRef {
@@ -263,12 +264,12 @@ For each file:
 3. If the item is audio/video within `maxItemBytes` and within the capture
    budget, remove that entry from `event.prompt.files` so OpenCode does not emit
    its unsupported-binary note, and append a `MediaRef` to
-   `event.metadata.mediaInput`, preserving any existing metadata. Prompt text
+   `event.metadata.mediaRelay`, preserving any existing metadata. Prompt text
    and mention offsets are not edited.
 4. If the item is audio/video but over `maxItemBytes` or the capture budget,
    also remove it from `files` and append a bounded note (keyed by a URI hash
    for idempotency; extra files past the note cap collapse into one aggregate
-   note) to `event.metadata.mediaInputNotes`, delivered only in outgoing
+   note) to `event.metadata.mediaRelayNotes`, delivered only in outgoing
    requests, so no stock path can carry the bytes past the limits.
 5. Malformed or non-data entries stay in `files` untouched.
 
@@ -306,7 +307,7 @@ other properties, schema, options, and permission behavior:
    - `output`: `{ type: "text", content: <note>, offset: 1 }`;
    - `content`: one bounded note, for example
      `[audio: clip.wav (audio/wav, 12.5 KB)]`;
-   - `metadata`: `{ mediaInput: [ref] }`;
+   - `metadata`: `{ mediaRelay: [ref] }`;
    - no inline media bytes.
 6. Record `(sessionID, toolCallID) -> ref` in memory.
 
@@ -347,7 +348,7 @@ evaluated per request.
 
 1. Resolve the gate from `event.model`.
 2. Enumerate candidate refs in message order: user messages whose metadata has
-   `mediaInput` refs, and `read` tool-result messages whose tool call ID
+   `mediaRelay` refs, and `read` tool-result messages whose tool call ID
    resolves to refs.
 3. Allocate the item and byte budgets newest-first so the current turn and
    latest tool results win over older history. Historical media is still
@@ -355,7 +356,7 @@ evaluated per request.
    media displaces it, older items are downgraded for that outgoing request only.
 4. Check each admitted item's modality gate, file guard (`size`, `mtimeMs`),
    and byte/MIME re-sniff. For an admitted item, generate an unpredictable
-   placeholder token from 12 random bytes (`[media-input:<24 hex>]`) and append
+   placeholder token from 12 random bytes (`[media-relay:<24 hex>]`) and append
    two text parts in message order: a bounded fallback label (for example
    `[audio: clip.wav]`) and a token-only part.
 5. For a rejected item, append one sanitized note text part instead.
@@ -419,7 +420,7 @@ is sent unchanged, as noted in step 1.
 
 The in-memory `(sessionID, toolCallID)` map is populated by the read wrapper and
 hydrated lazily from `ctx.session.context({ sessionID })` on a cache miss. The
-hydrator scans completed tool parts for `state.metadata.mediaInput`. The session
+hydrator scans completed tool parts for `state.metadata.mediaRelay`. The session
 cache is bounded and updated when new reads occur, so restarting the service
 does not lose media references for historical read results.
 
@@ -580,8 +581,9 @@ the package without approval.
   with options; no routing, agent, or permission changes are required.
 - Verify on a session using `opencode-go/mimo-v2.6-flash`; check the mock e2e
   suite first, then one live inference request per modality.
-- Rollback is removing the plugin entry and reloading config. No migration or
-  persistent plugin state exists; metadata keys left in old sessions are ignored.
+- Rollback is removing the plugin entry and reloading config. No migration is
+  needed; metadata left in sessions remains untouched, and legacy keys are read
+  while backwards compatibility support remains in place.
 - Keep the plugin out of government contract work routing until routing has
   been revisited under the existing policy.
 

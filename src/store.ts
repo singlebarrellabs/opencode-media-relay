@@ -6,8 +6,10 @@ import {
   sanitizeName,
 } from "./media";
 
-export const META_KEY = "mediaInput";
-export const META_NOTES_KEY = "mediaInputNotes";
+export const META_KEY = "mediaRelay";
+export const META_NOTES_KEY = "mediaRelayNotes";
+const LEGACY_META_KEY = "mediaInput";
+const LEGACY_META_NOTES_KEY = "mediaInputNotes";
 
 export interface MediaNote {
   id?: string;
@@ -181,7 +183,8 @@ export function normalizeRef(value: unknown): MediaRef | undefined {
 
 export function refsFromMetadata(metadata: unknown): MediaRef[] {
   if (!metadata || typeof metadata !== "object") return [];
-  const value = (metadata as Record<string, unknown>)[META_KEY];
+  const record = metadata as Record<string, unknown>;
+  const value = record[META_KEY] ?? record[LEGACY_META_KEY];
   if (!Array.isArray(value)) return [];
   const refs: MediaRef[] = [];
   for (const item of value) {
@@ -211,7 +214,8 @@ export function normalizeNote(value: unknown): MediaNote | undefined {
 
 export function notesFromMetadata(metadata: unknown): MediaNote[] {
   if (!metadata || typeof metadata !== "object") return [];
-  const value = (metadata as Record<string, unknown>)[META_NOTES_KEY];
+  const record = metadata as Record<string, unknown>;
+  const value = record[META_NOTES_KEY] ?? record[LEGACY_META_NOTES_KEY];
   if (!Array.isArray(value)) return [];
   const notes: MediaNote[] = [];
   for (const item of value) {

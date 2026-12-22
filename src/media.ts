@@ -208,7 +208,7 @@ export function notDeliveredNote(ref: MediaRef, reason: string): string {
 }
 
 export function makeToken(): string {
-  return `[media-input:${randomBytes(12).toString("hex")}]`;
+  return `[media-relay:${randomBytes(12).toString("hex")}]`;
 }
 
 export function isDeliverable(

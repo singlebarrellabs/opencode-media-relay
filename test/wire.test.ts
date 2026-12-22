@@ -14,7 +14,7 @@ const videoRef: MediaRef = { ...audioRef, kind: "video", mime: "video/mp4", name
 
 describe("splitTokens", () => {
   it("splits text around token substrings", () => {
-    const token = "[media-input:0123456789abcdef01234567]";
+    const token = "[media-relay:0123456789abcdef01234567]";
     expect(splitTokens(`before ${token} after`)).toEqual([
       { kind: "text", text: "before " },
       { kind: "token", token },
@@ -44,7 +44,14 @@ describe("provider parts", () => {
 });
 
 describe("scrubTokens", () => {
-  const token = "[media-input:0123456789abcdef01234567]";
+  const token = "[media-relay:0123456789abcdef01234567]";
+
+  it("replaces legacy media-input tokens", () => {
+    const legacy = "[media-input:0123456789abcdef01234567]";
+    const body = { messages: [{ role: "user", content: `old ${legacy}` }] };
+    expect(scrubTokens(body)).toBe(true);
+    expect(body.messages[0]?.content).toBe("old [media not delivered to this request]");
+  });
 
   it("replaces token-shaped text in strings, array strings, and text parts", () => {
     const body = {
@@ -68,7 +75,7 @@ describe("scrubTokens", () => {
 });
 
 describe("rewriteBody", () => {
-  const token = "[media-input:0123456789abcdef01234567]";
+  const token = "[media-relay:0123456789abcdef01234567]";
   const part = { type: "input_audio", input_audio: { data: "QUJD", format: "wav" } };
 
   it("converts string content containing a token into text and media parts", async () => {
@@ -119,7 +126,7 @@ describe("rewriteBody", () => {
   });
 
   it("replaces multiple tokens in one string in order", async () => {
-    const second = "[media-input:fedcba9876543210fedcba98]";
+    const second = "[media-relay:fedcba9876543210fedcba98]";
     const body = { messages: [{ role: "user", content: `${token} and ${second}` }] };
     const changed = await rewriteBody(body, async (value) =>
       value === token

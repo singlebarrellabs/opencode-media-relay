@@ -1,4 +1,4 @@
-# opencode-media-input
+# opencode-media-relay
 
 OpenCode v2 plugin that delivers attached audio and video to models whose input
 capabilities declare those modalities.
@@ -23,7 +23,7 @@ Add a local checkout or installed package to `opencode.jsonc`:
 {
   "plugins": [
     {
-      "package": "opencode-media-input",
+      "package": "opencode-media-relay",
       "options": {
         "providerIDs": ["opencode-go"]
       }

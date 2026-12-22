@@ -4,6 +4,7 @@ import {
   collectToolRefsFromContext,
   META_KEY,
   normalizeRef,
+  notesFromMetadata,
   ReadRefCache,
   refsFromMetadata,
   TokenStore,
@@ -47,6 +48,12 @@ describe("metadata refs", () => {
     expect(refsFromMetadata({ [META_KEY]: ref })).toEqual([]);
     expect(refsFromMetadata(undefined)).toEqual([]);
     expect(refsFromMetadata({ [META_KEY]: [ref] })).toEqual([ref]);
+    expect(refsFromMetadata({ mediaInput: [ref] })).toEqual([ref]);
+    expect(
+      notesFromMetadata({
+        mediaInputNotes: [{ kind: "audio", name: "a.wav", bytes: 4, reason: "file too large" }],
+      }),
+    ).toEqual([{ kind: "audio", name: "a.wav", bytes: 4, reason: "file too large" }]);
   });
 });
 

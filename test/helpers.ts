@@ -43,7 +43,7 @@ export function pngBytes(): Buffer {
 }
 
 export function makeTempDir(): string {
-  return mkdtempSync(join(tmpdir(), "media-input-test-"));
+  return mkdtempSync(join(tmpdir(), "media-relay-test-"));
 }
 
 export function writeFixture(dir: string, name: string, bytes: Buffer): string {
