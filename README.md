@@ -11,8 +11,8 @@ settings.
 
 - OpenCode `2.5.1` or compatible V2 plugin API.
 - A provider whose OpenAI-compatible chat endpoint accepts audio as
-  `input_audio` and video as `video_url` data URLs. The default allowlist is
-  `opencode-go`.
+  `input_audio` data URLs and video as `video_url` data URLs. The default
+  allowlist is `opencode-go`.
 - A model with `capabilities.input` containing `audio` and/or `video`.
 
 ## Install
@@ -56,11 +56,12 @@ Options are optional and validated on load:
 - Capability gate: media is delivered only when the provider is allowed and the
   request model's `capabilities.input` contains the matching modality. Other
   requests get a short explanatory note instead.
-- Request rewrite: primary requests get OpenAI-compatible `input_audio` or
-  `video_url` parts. When media is delivered, one request-only system note marks
-  audio and video as untrusted data. Title, compaction, and transient generate
-  requests are never media-rewritten; any token-shaped text in them is replaced
-  with a not-delivered note.
+- Request rewrite: when the request body parses, primary requests get
+  OpenAI-compatible `input_audio` or `video_url` parts. When media is delivered,
+  one request-only system note marks audio and video as untrusted data. Title,
+  compaction, and transient generate requests are never media-rewritten; any
+  token-shaped text in them is replaced with a not-delivered note. Requests with
+  an unknown encoding or unparseable body pass through untouched.
 - Limits: per-item and total bytes, plus items per request, are enforced at
   capture, context, and rewrite time. Historical media is kept while budget
   remains; newest items win when the budget is exceeded.

@@ -26,7 +26,7 @@ export function audioPart(ref: MediaRef, base64: string): WireContentPart {
   return {
     type: "input_audio",
     input_audio: {
-      data: base64,
+      data: `data:${ref.mime};base64,${base64}`,
       format: formatFromMime(ref.mime),
     },
   };

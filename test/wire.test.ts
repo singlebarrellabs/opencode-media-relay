@@ -31,7 +31,7 @@ describe("provider parts", () => {
   it("builds input_audio parts", () => {
     expect(audioPart(audioRef, "QUJD")).toEqual({
       type: "input_audio",
-      input_audio: { data: "QUJD", format: "wav" },
+      input_audio: { data: "data:audio/wav;base64,QUJD", format: "wav" },
     });
   });
 

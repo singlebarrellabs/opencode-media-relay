@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import { basename, isAbsolute, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { promisify } from "node:util";
+import { brotliDecompress, gunzip, inflate } from "node:zlib";
 import { Plugin } from "@opencode/plugin";
 import {
   DEFAULT_MAX_ITEM_BYTES,
@@ -432,15 +434,8 @@ export function createHttpRequestHandler(deps: RuntimeDeps) {
     const contentType = request.headers.get("content-type") ?? "";
     if (!contentType.includes("json")) return;
 
-    let body: WireBody;
-    try {
-      const parsed: unknown = await request.clone().json();
-      if (!parsed || typeof parsed !== "object") return;
-      body = parsed as WireBody;
-    } catch {
-      return;
-    }
-    if (!Array.isArray(body.messages)) return;
+    const body = await parseRequestBody(request);
+    if (!body || !Array.isArray(body.messages)) return;
 
     let changed = false;
     if (event.kind === "primary" && deps.options.providerIDs.includes(event.model.providerID)) {
@@ -492,12 +487,84 @@ export function createHttpRequestHandler(deps: RuntimeDeps) {
     if (!changed) return;
     const headers = new Headers(request.headers);
     headers.delete("content-length");
+    headers.delete("content-encoding");
     event.request = new Request(request, {
       method: request.method,
       headers,
       body: JSON.stringify(body),
     });
   };
+}
+
+const MAX_BODY_BYTES = 128 * 1024 * 1024;
+const gunzipAsync = promisify(gunzip);
+const inflateAsync = promisify(inflate);
+const brotliAsync = promisify(brotliDecompress);
+
+async function readBoundedBody(request: Request, maxBytes: number): Promise<Buffer | undefined> {
+  const declared = Number(request.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > maxBytes) return undefined;
+  let stream: ReadableStream<Uint8Array> | null;
+  try {
+    stream = request.clone().body;
+  } catch {
+    return undefined;
+  }
+  if (!stream) return Buffer.alloc(0);
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        void reader.cancel().catch(() => {});
+        return undefined;
+      }
+      chunks.push(value);
+    }
+  } catch {
+    void reader.cancel().catch(() => {});
+    return undefined;
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {}
+  }
+  return Buffer.concat(chunks);
+}
+
+export async function parseRequestBody(
+  request: Request,
+  maxBytes = MAX_BODY_BYTES,
+): Promise<WireBody | undefined> {
+  const raw = await readBoundedBody(request, maxBytes);
+  if (!raw) return undefined;
+  const encodings = (request.headers.get("content-encoding") ?? "")
+    .split(",")
+    .map((value) => value.trim().toLowerCase())
+    .filter((value) => value !== "" && value !== "identity");
+  try {
+    let decoded = raw;
+    const options = { maxOutputLength: maxBytes };
+    for (let index = encodings.length - 1; index >= 0; index--) {
+      const encoding = encodings[index];
+      if (encoding === "gzip" || encoding === "x-gzip")
+        decoded = await gunzipAsync(decoded, options);
+      else if (encoding === "deflate") decoded = await inflateAsync(decoded, options);
+      else if (encoding === "br") decoded = await brotliAsync(decoded, options);
+      else return undefined;
+      if (decoded.length > maxBytes) return undefined;
+    }
+    const parsed: unknown = JSON.parse(decoded.toString("utf8"));
+    if (!parsed || typeof parsed !== "object") return undefined;
+    return parsed as WireBody;
+  } catch {
+    return undefined;
+  }
 }
 
 export interface ReadWrapperDeps {
