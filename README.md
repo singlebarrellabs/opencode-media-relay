@@ -87,6 +87,29 @@ The `read` wrapper acts only on a native audio/video result the stock executor
 returned, so permission errors and other failures never trigger an extra file
 read; file refs from read results are digest-bound to the stock bytes.
 
+## Releases (maintainers)
+
+All publishing runs from GitHub Actions through npm trusted publishing (OpenID
+Connect, OIDC); do not publish from a local shell.
+`.github/workflows/ci.yml` is the single workflow file and the filename
+configured on npm.
+
+- `test` runs on `main`, pull requests (PRs), `v*-beta*` tags, and merge
+  groups: `npm ci`, typecheck, lint, and Vitest.
+- Pushes to `main` that have unreleased shipping changes (`src/`, `docs/`,
+  `README.md`, or shipping `package.json` fields since the newest stable
+  `vX.Y.Z` tag) publish the next patch after the higher of the last stable tag
+  and npm's `latest` version, tag `vX.Y.Z`, and create a GitHub release. An
+  intentional higher version in `package.json` is published as-is. Changes
+  limited to `package-lock.json`, `.github/`, `test/`, `AGENTS.md`, the
+  `version` field, or inert devDependencies publish nothing. Force pushes skip
+  publishing until the next ordinary push.
+- Every same-repo, non-draft, non-dependabot pull request publishes
+  `<version>-beta.<run_number>` to the `beta` dist-tag and comments the version
+  on the PR. `beta` follows the latest PR build, not `main`.
+- A `vX.Y.Z-beta.N` tag publishes that exact version to `beta` as a
+  prerelease; manual dispatch on `main` publishes the next `-beta.X`.
+
 ## Development
 
 ```sh
