@@ -343,7 +343,11 @@ async function scenarioAttachments() {
     assert.equal(audio.length, 1, "one input_audio part");
     assert.equal(audio[0].input_audio.format, "wav");
     assert.ok(
-      Buffer.from(audio[0].input_audio.data, "base64").equals(wavBytes()),
+      audio[0].input_audio.data.startsWith("data:audio/wav;base64,"),
+      "audio data is a MIME data URL",
+    );
+    assert.ok(
+      Buffer.from(audio[0].input_audio.data.split(",")[1], "base64").equals(wavBytes()),
       "audio bytes round-trip",
     );
     const video = parts.filter((part) => part.type === "video_url");
@@ -431,7 +435,8 @@ async function scenarioRead() {
     const parts = collectContentParts(body);
     const audio = parts.filter((part) => part.type === "input_audio");
     assert.equal(audio.length, 1);
-    assert.ok(Buffer.from(audio[0].input_audio.data, "base64").equals(wavBytes()));
+    assert.ok(audio[0].input_audio.data.startsWith("data:audio/wav;base64,"));
+    assert.ok(Buffer.from(audio[0].input_audio.data.split(",")[1], "base64").equals(wavBytes()));
     const video = parts.filter((part) => part.type === "video_url");
     assert.equal(video.length, 1);
     assert.equal(video[0].video_url.url, `data:video/mp4;base64,${mp4Bytes().toString("base64")}`);
