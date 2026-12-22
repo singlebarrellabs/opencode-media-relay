@@ -1,6 +1,6 @@
 import { formatFromMime, type MediaRef } from "./media";
 
-export const TOKEN_PATTERN = /\[media-input:[0-9a-f]{24}\]/g;
+export const TOKEN_PATTERN = /\[media-relay:[0-9a-f]{24}\]/g;
 export const NOT_DELIVERED_TOKEN_TEXT = "[media not delivered to this request]";
 
 export interface WireContentPart {
@@ -46,7 +46,7 @@ type TextSegment = { kind: "text"; text: string } | { kind: "token"; token: stri
 export function splitTokens(text: string): TextSegment[] {
   const out: TextSegment[] = [];
   let last = 0;
-  for (const match of text.matchAll(/\[media-input:[0-9a-f]{24}\]/g)) {
+  for (const match of text.matchAll(/\[media-relay:[0-9a-f]{24}\]/g)) {
     const index = match.index ?? 0;
     if (index > last) out.push({ kind: "text", text: text.slice(last, index) });
     out.push({ kind: "token", token: match[0] });
@@ -95,7 +95,7 @@ export function scrubTokens(body: WireBody, replacement = NOT_DELIVERED_TOKEN_TE
   if (!Array.isArray(body.messages)) return false;
   let changed = false;
   const scrub = (text: string): string =>
-    text.replace(/\[media-input:[0-9a-f]{24}\]/g, replacement);
+    text.replace(/\[media-(?:relay|input):[0-9a-f]{24}\]/g, replacement);
   for (const rawMessage of body.messages) {
     if (!rawMessage || typeof rawMessage !== "object") continue;
     const message = rawMessage as WireMessage;

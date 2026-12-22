@@ -170,8 +170,8 @@ describe("makeToken", () => {
   it("returns unpredictable token-shaped values", () => {
     const first = makeToken();
     const second = makeToken();
-    expect(first).toMatch(/^\[media-input:[0-9a-f]{24}\]$/);
-    expect(second).toMatch(/^\[media-input:[0-9a-f]{24}\]$/);
+    expect(first).toMatch(/^\[media-relay:[0-9a-f]{24}\]$/);
+    expect(second).toMatch(/^\[media-relay:[0-9a-f]{24}\]$/);
     expect(second).not.toBe(first);
   });
 });

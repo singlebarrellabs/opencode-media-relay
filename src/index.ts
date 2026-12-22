@@ -729,7 +729,7 @@ export function createReadExecute(
 }
 
 export default Plugin.define({
-  id: "media.input",
+  id: "media.relay",
   async setup(ctx) {
     const options = normalizeOptions(ctx.options);
     const tokens = new TokenStore();
@@ -810,7 +810,7 @@ export default Plugin.define({
     await ctx.tool.transform((editor) => {
       const read = editor.get("read");
       if (!read) {
-        console.warn("[media-input] built-in read tool not found; read() will not handle media");
+        console.warn("[media-relay] built-in read tool not found; read() will not handle media");
         return;
       }
       const original = read.execute.bind(read) as (
@@ -823,7 +823,7 @@ export default Plugin.define({
       });
     });
 
-    console.log(`[media-input] loaded (providers: ${options.providerIDs.join(", ") || "none"})`);
+    console.log(`[media-relay] loaded (providers: ${options.providerIDs.join(", ") || "none"})`);
   },
 });
 

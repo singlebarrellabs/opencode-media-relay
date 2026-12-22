@@ -300,7 +300,7 @@ function writeFixtures(workspace) {
 }
 
 async function scenarioAttachments() {
-  const root = mkdtempSync(join(tmpdir(), "media-input-e2e-attach-"));
+  const root = mkdtempSync(join(tmpdir(), "media-relay-e2e-attach-"));
   const scenario = {};
   const server = await startMockServer(scenario);
   try {
@@ -365,7 +365,7 @@ async function scenarioAttachments() {
     assert.ok(image.image_url.url.startsWith("data:image/png;base64,"));
     const serialized = allText(body);
     assert.ok(serialized.includes("hello text fixture"), "text attachment passed through");
-    assert.ok(!serialized.includes("[media-input:"), "no placeholder tokens remain");
+    assert.ok(!serialized.includes("[media-relay:"), "no placeholder tokens remain");
     assert.ok(serialized.includes("untrusted data. Analyze them"), "untrusted-media note present");
     assert.ok(!serialized.includes("not delivered"), "nothing marked undelivered");
     for (const [key, path] of Object.entries(files)) {
@@ -373,14 +373,14 @@ async function scenarioAttachments() {
     }
     for (const request of server.requests) {
       assert.ok(
-        !allText(request.body).includes("[media-input:"),
+        !allText(request.body).includes("[media-relay:"),
         "no placeholder token text reaches any request",
       );
     }
     const title = server.requests.find((request) => isTitleRequest(request.body));
     if (title) {
       assert.ok(!allText(title.body).includes("input_audio"), "title request has no audio");
-      assert.ok(!allText(title.body).includes("[media-input:"), "title request has no tokens");
+      assert.ok(!allText(title.body).includes("[media-relay:"), "title request has no tokens");
     }
   } finally {
     await server.close();
@@ -389,7 +389,7 @@ async function scenarioAttachments() {
 }
 
 async function scenarioRead() {
-  const root = mkdtempSync(join(tmpdir(), "media-input-e2e-read-"));
+  const root = mkdtempSync(join(tmpdir(), "media-relay-e2e-read-"));
   const scenario = { toolCalls: [{ path: "clip.wav" }, { path: "clip.mp4" }, { path: "doc.pdf" }] };
   const server = await startMockServer(scenario);
   try {
@@ -446,7 +446,7 @@ async function scenarioRead() {
     for (const [key, path] of Object.entries(files)) {
       assert.equal(sha256(path), hashes[key], `${key} fixture unchanged`);
     }
-    assert.ok(!allText(body).includes("[media-input:"), "no tokens remain");
+    assert.ok(!allText(body).includes("[media-relay:"), "no tokens remain");
   } finally {
     await server.close();
     rmSync(root, { recursive: true, force: true });
@@ -454,7 +454,7 @@ async function scenarioRead() {
 }
 
 async function runPassThrough(plugin) {
-  const root = mkdtempSync(join(tmpdir(), `media-input-e2e-pass-${plugin ? "on" : "off"}-`));
+  const root = mkdtempSync(join(tmpdir(), `media-relay-e2e-pass-${plugin ? "on" : "off"}-`));
   const scenario = {};
   const server = await startMockServer(scenario);
   try {
@@ -518,7 +518,7 @@ async function scenarioPassThrough() {
 }
 
 async function scenarioCapabilityGate() {
-  const root = mkdtempSync(join(tmpdir(), "media-input-e2e-gate-"));
+  const root = mkdtempSync(join(tmpdir(), "media-relay-e2e-gate-"));
   const scenario = { capabilities: ["text"] };
   const server = await startMockServer(scenario);
   try {
@@ -557,7 +557,7 @@ async function scenarioCapabilityGate() {
 }
 
 async function scenarioPermissionDeny() {
-  const root = mkdtempSync(join(tmpdir(), "media-input-e2e-perm-"));
+  const root = mkdtempSync(join(tmpdir(), "media-relay-e2e-perm-"));
   const scenario = {
     toolCalls: [{ path: "clip.wav" }],
     permissions: [{ action: "read", resource: "clip.wav", effect: "deny" }],
@@ -597,7 +597,7 @@ async function scenarioPermissionDeny() {
 }
 
 async function runReadWithOptions(scenario, options, path) {
-  const root = mkdtempSync(join(tmpdir(), "media-input-e2e-read-opt-"));
+  const root = mkdtempSync(join(tmpdir(), "media-relay-e2e-read-opt-"));
   const server = await startMockServer(scenario);
   try {
     const workspace = join(root, "workspace");

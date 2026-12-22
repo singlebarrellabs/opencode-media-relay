@@ -267,7 +267,7 @@ describe("context handler", () => {
     await handler(event);
     const label = mediaLabel(ref);
     const token = textParts(event.messages[0])[2] ?? "";
-    expect(token).toMatch(/^\[media-input:[0-9a-f]{24}\]$/);
+    expect(token).toMatch(/^\[media-relay:[0-9a-f]{24}\]$/);
     expect(textParts(event.messages[0])).toEqual(["listen", label, token]);
     expect(event.system).toEqual([{ type: "text", text: UNTRUSTED_MEDIA_NOTE }]);
     expect(event.tools.read?.description).toContain("Also supports audio and video files.");
@@ -275,7 +275,7 @@ describe("context handler", () => {
     const again = makeEvent();
     await handler(again);
     const secondToken = textParts(again.messages[0])[2] ?? "";
-    expect(secondToken).toMatch(/^\[media-input:[0-9a-f]{24}\]$/);
+    expect(secondToken).toMatch(/^\[media-relay:[0-9a-f]{24}\]$/);
     expect(secondToken).not.toBe(token);
     expect(again.messages.some((message) => JSON.stringify(message).includes('"tool-call"'))).toBe(
       false,
@@ -296,7 +296,7 @@ describe("context handler", () => {
     await createContextHandler(deps)(event);
     const parts = textParts(event.messages[0]);
     expect(parts.join(" ")).toContain("does not declare audio input");
-    expect(parts.some((part) => part.startsWith("[media-input:"))).toBe(false);
+    expect(parts.some((part) => part.startsWith("[media-relay:"))).toBe(false);
     expect(deps.tokens.size).toBe(0);
     expect(event.system).toEqual([]);
     expect(event.tools.read?.description).toBe("Read a file.");
@@ -343,7 +343,7 @@ describe("context handler", () => {
     ]);
     const readParts = textParts(event.messages[2]);
     expect(readParts[0]).toBe(mediaLabel(ref));
-    expect(readParts[1]).toMatch(/^\[media-input:[0-9a-f]{24}\]$/);
+    expect(readParts[1]).toMatch(/^\[media-relay:[0-9a-f]{24}\]$/);
     expect(deps.tokens.get(readParts[1] ?? "", "s1", "opencode-go", "mimo")?.ref).toEqual(ref);
     expect(textParts(event.messages[3])).toEqual(["what did it say?"]);
   });
@@ -391,7 +391,7 @@ describe("context handler", () => {
     const parts = textParts(event.messages[0]);
     expect(parts[0]).toContain("old.wav not delivered: request limit reached");
     expect(parts[1]).toContain("new.wav");
-    expect(parts[2]).toMatch(/^\[media-input:[0-9a-f]{24}\]$/);
+    expect(parts[2]).toMatch(/^\[media-relay:[0-9a-f]{24}\]$/);
     expect(deps.tokens.get(parts[2] ?? "", "s1", "opencode-go", "mimo")?.ref).toEqual(newRef);
     expect(deps.tokens.size).toBe(1);
   });
@@ -792,7 +792,7 @@ describe("http request handler", () => {
     await createHttpRequestHandler(deps)(secondEvent);
     expect(await secondEvent.request.text()).toBe(await firstEvent.request.text());
 
-    const unknown = "[media-input:ffffffffffffffffffffffff]";
+    const unknown = "[media-relay:ffffffffffffffffffffffff]";
     const thirdEvent = httpEvent(jsonRequest({ messages: [{ role: "user", content: unknown }] }));
     await createHttpRequestHandler(deps)(thirdEvent);
     expect(await thirdEvent.request.json()).toEqual({
