@@ -1,5 +1,6 @@
 import { rmSync, statSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
+import { brotliCompressSync, deflateSync, gzipSync } from "node:zlib";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   type ContextEvent,
@@ -11,6 +12,7 @@ import {
   type HttpRequestEvent,
   normalizeOptions,
   type PromptEvent,
+  parseRequestBody,
   UNTRUSTED_MEDIA_NOTE,
 } from "../src/index";
 import { makeToken, mediaLabel, refFromPath, refFromUri } from "../src/media";
@@ -457,6 +459,35 @@ function jsonRequest(body: unknown): Request {
   });
 }
 
+interface EncodingCase {
+  name: string;
+  header: string;
+  encode: (payload: Buffer) => Uint8Array;
+}
+
+const encodingCases: EncodingCase[] = [
+  { name: "gzip", header: "gzip", encode: (payload) => gzipSync(payload) },
+  { name: "x-gzip", header: "x-gzip", encode: (payload) => gzipSync(payload) },
+  { name: "uppercase GZIP", header: "GZIP", encode: (payload) => gzipSync(payload) },
+  { name: "deflate", header: "deflate", encode: (payload) => deflateSync(payload) },
+  { name: "brotli", header: "br", encode: (payload) => brotliCompressSync(payload) },
+  { name: "identity", header: "identity", encode: (payload) => payload },
+];
+
+function encodedRequest(body: unknown, encoding: EncodingCase, corrupt = false): Request {
+  const bytes = corrupt
+    ? new Uint8Array(Buffer.from("not encoded json"))
+    : new Uint8Array(encoding.encode(Buffer.from(JSON.stringify(body))));
+  return new Request("http://127.0.0.1/v1/chat/completions", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "content-encoding": encoding.header,
+    },
+    body: bytes,
+  });
+}
+
 async function tokenFromContext(dir: string, kind: "audio" | "video" = "audio") {
   const fixture = kind === "audio" ? audioRefFrom(dir) : videoRefFrom(dir);
   const deps = fakeDeps();
@@ -481,6 +512,162 @@ function httpEvent(request: Request, overrides: Partial<HttpRequestEvent> = {}) 
 }
 
 describe("http request handler", () => {
+  it.each(encodingCases)(
+    "rewrites $name request bodies and drops the encoding headers",
+    async (encoding) => {
+      const dir = tempDir();
+      const { deps, token } = await tokenFromContext(dir);
+      const event = httpEvent(
+        encodedRequest(
+          {
+            messages: [
+              {
+                role: "user",
+                content: [
+                  { type: "text", text: `listen ${token}` },
+                  { type: "text", text: "tail" },
+                ],
+              },
+            ],
+          },
+          encoding,
+        ),
+      );
+      await createHttpRequestHandler(deps)(event);
+      const body = (await event.request.json()) as {
+        messages: Array<{ content: WireContentPart[] }>;
+      };
+      expect(body.messages[0]?.content.some((part) => part.type === "input_audio")).toBe(true);
+      expect(event.request.headers.get("content-encoding")).toBeNull();
+      expect(event.request.headers.get("content-length")).toBeNull();
+    },
+  );
+
+  it.each(encodingCases)("scrubs tokens in $name non-primary requests", async (encoding) => {
+    const dir = tempDir();
+    const { deps, token } = await tokenFromContext(dir);
+    const event = httpEvent(
+      encodedRequest({ messages: [{ role: "user", content: token }] }, encoding),
+      { kind: "title" },
+    );
+    await createHttpRequestHandler(deps)(event);
+    expect(await event.request.json()).toEqual({
+      messages: [{ role: "user", content: "[media not delivered to this request]" }],
+    });
+    expect(event.request.headers.get("content-encoding")).toBeNull();
+  });
+
+  it.each(encodingCases)("leaves corrupt $name bodies untouched", async (encoding) => {
+    const dir = tempDir();
+    const { deps } = await tokenFromContext(dir);
+    const request = encodedRequest(
+      { messages: [{ role: "user", content: "clean" }] },
+      encoding,
+      true,
+    );
+    const event = httpEvent(request, { kind: "title" });
+    await createHttpRequestHandler(deps)(event);
+    expect(event.request).toBe(request);
+  });
+
+  it("leaves token-free encoded requests untouched", async () => {
+    const dir = tempDir();
+    const { deps } = await tokenFromContext(dir);
+    const clean = encodedRequest(
+      { messages: [{ role: "user", content: "name this chat" }] },
+      { name: "gzip", header: "gzip", encode: (payload) => gzipSync(payload) },
+    );
+    const cleanEvent = httpEvent(clean, { kind: "title" });
+    await createHttpRequestHandler(deps)(cleanEvent);
+    expect(cleanEvent.request).toBe(clean);
+  });
+
+  it("decodes comma-separated content encodings in reverse order", async () => {
+    const dir = tempDir();
+    const { deps, token } = await tokenFromContext(dir);
+    const payload = Buffer.from(
+      JSON.stringify({ messages: [{ role: "user", content: `listen ${token}` }] }),
+    );
+    const request = new Request("http://127.0.0.1/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "content-encoding": "gzip, br",
+      },
+      body: new Uint8Array(brotliCompressSync(gzipSync(payload))),
+    });
+    const event = httpEvent(request);
+    await createHttpRequestHandler(deps)(event);
+    const body = (await event.request.json()) as {
+      messages: Array<{ content: WireContentPart[] }>;
+    };
+    expect(body.messages[0]?.content.some((part) => part.type === "input_audio")).toBe(true);
+    expect(event.request.headers.get("content-encoding")).toBeNull();
+  });
+
+  it("leaves token-bearing requests with unknown encodings untouched", async () => {
+    const dir = tempDir();
+    const { deps, token } = await tokenFromContext(dir);
+    const request = new Request("http://127.0.0.1/v1/chat/completions", {
+      method: "POST",
+      headers: { "content-type": "application/json", "content-encoding": "zstd" },
+      body: JSON.stringify({ messages: [{ role: "user", content: token }] }),
+    });
+    const event = httpEvent(request, { kind: "title" });
+    await createHttpRequestHandler(deps)(event);
+    expect(event.request).toBe(request);
+    expect(await event.request.text()).toContain(token);
+  });
+
+  it("bounds encoded and decompressed request bodies", async () => {
+    const oversized = new Request("http://127.0.0.1/v1/chat/completions", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ messages: [], pad: "x".repeat(2048) }),
+    });
+    expect(await parseRequestBody(oversized, 1024)).toBeUndefined();
+
+    const bombPayload = Buffer.from(JSON.stringify({ messages: [], pad: "x".repeat(4096) }));
+    const bomb = new Request("http://127.0.0.1/v1/chat/completions", {
+      method: "POST",
+      headers: { "content-type": "application/json", "content-encoding": "gzip" },
+      body: new Uint8Array(gzipSync(bombPayload)),
+    });
+    expect(await parseRequestBody(bomb, 1024)).toBeUndefined();
+
+    const valid = new Request("http://127.0.0.1/v1/chat/completions", {
+      method: "POST",
+      headers: { "content-type": "application/json", "content-encoding": "gzip" },
+      body: new Uint8Array(gzipSync(Buffer.from('{"messages":[]}'))),
+    });
+    expect(await parseRequestBody(valid, 1024)).toEqual({ messages: [] });
+
+    const streamPayload = Buffer.from(JSON.stringify({ messages: [], pad: "x".repeat(10000) }));
+    let offset = 0;
+    let pulls = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (offset >= streamPayload.length) {
+          controller.close();
+          return;
+        }
+        pulls++;
+        const end = Math.min(offset + 600, streamPayload.length);
+        controller.enqueue(streamPayload.subarray(offset, end));
+        offset = end;
+      },
+    });
+    const streaming = new Request("http://127.0.0.1/v1/chat/completions", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: stream,
+      duplex: "half",
+    } as RequestInit);
+    expect(streaming.headers.get("content-length")).toBeNull();
+    expect(await parseRequestBody(streaming, 1024)).toBeUndefined();
+    expect(pulls).toBeLessThan(10);
+  });
+
   it("rewrites a string-content audio token into input_audio", async () => {
     const dir = tempDir();
     const { deps, ref, token } = await tokenFromContext(dir);
@@ -495,7 +682,7 @@ describe("http request handler", () => {
       {
         type: "input_audio",
         input_audio: {
-          data: wavBytes().toString("base64"),
+          data: `data:audio/wav;base64,${wavBytes().toString("base64")}`,
           format: "wav",
         },
       },

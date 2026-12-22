@@ -22,8 +22,9 @@ OpenCode `2.5.1`, its bundled protocol code, and current documentation:
 - **Model capability exists.** The models catalog lists
   `opencode-go/mimo-v2.6-flash` with input modalities `text`, `image`, `audio`,
   and `video` (<https://models.dev/api.json>). Its OpenCode Go endpoint is an
-  OpenAI-compatible `/chat/completions` URL. Direct requests with audio base64
-  and video data URLs were tested manually; plugin integration was not.
+  OpenAI-compatible `/chat/completions` URL. Requests with audio and video
+  data URLs were verified live on `opencode-go/mimo-v2.6-flash`; raw audio
+  base64 was not delivered to the model.
 - **The typed message path cannot carry audio.** Inspecting the `@opencode/ai`
   `2.5.1` OpenAI-chat protocol that OpenCode `2.5.1` bundles shows it handles
   `image` and `video` media parts plus PDFs, and rejects any other media part
@@ -100,12 +101,22 @@ attached audio and video. Audio/video generation is out of scope.
   - Tool execution enforces OpenCode's permission rules; see "Built-in read
     tool" for how the wrapper preserves them.
 - **Provider wire assumption.** The first supported provider is `opencode-go`
-  using the OpenAI-compatible chat shape: audio as
-  `{ "type": "input_audio", "input_audio": { "data": "<base64>", "format": "<short format>" } }`
-  and video as
-  `{ "type": "video_url", "video_url": { "url": "data:<mime>;base64,<base64>" } }`.
-  The audio shape must be confirmed against OpenCode Go by the end-to-end test
-  before this provider is enabled by default.
+  using the OpenAI-compatible chat shape. Audio is `input_audio` with `data`
+  holding a MIME data URL and a short `format`; video is a `video_url` data URL:
+
+  ```json
+  {
+    "type": "input_audio",
+    "input_audio": { "data": "data:<mime>;base64,<base64>", "format": "<short format>" }
+  }
+  {
+    "type": "video_url",
+    "video_url": { "url": "data:<mime>;base64,<base64>" }
+  }
+  ```
+
+  The audio shape is confirmed against OpenCode Go by live verification on
+  2026-12-21 (see References).
 
 ## Quality scenarios
 
@@ -372,31 +383,37 @@ the request yet.
 `event.kind === "primary"` requests whose model matches a token's recorded
 session, provider, and model:
 
-1. Read `event.request.clone().json()`. On parse or shape failure, leave the
-   request untouched.
-2. For non-primary requests (`title`, `compaction`, `generate`) or providers
-   outside the allowlist, never resolve tokens: replace every token-shaped
-   substring in text content with `[media not delivered to this request]`.
+1. Decode `event.request.clone()` using the comma-separated `content-encoding`
+   list (`gzip`, `x-gzip`, `deflate`, `br`, or `identity`) in reverse order and
+   parse the JSON body. Both the encoded and each decompressed stage are capped
+   at 128 MiB. On an unknown encoding or parse failure, leave the request
+   untouched; the opaque placeholder token may reach the provider, but no media
+   bytes do.
+2. When the body parses and the request is non-primary (`title`, `compaction`,
+   `generate`) or its provider is outside the allowlist, never resolve tokens:
+   replace every token-shaped substring in text content with
+   `[media not delivered to this request]`.
 3. For primary requests, resolve each token and replace it:
    - re-check the modality gate, item count and request budget, file guard, and
      sniffed kind/MIME before reading bytes; read from an opened handle at most
      `maxItemBytes + 1` bytes so a grown file cannot cause an unbounded read;
    - audio becomes
-     `{ type: "input_audio", input_audio: { data: "<base64>", format } }`;
+     `{ type: "input_audio", input_audio: { data: "data:<mime>;base64,<base64>", format } }`;
    - video becomes
      `{ type: "video_url", video_url: { url: "data:<mime>;base64,<base64>" } }`;
    - if the ref can no longer be read or exceeds a limit, replace the token
      with a short explanatory text part instead.
 4. Rebuild `event.request` as a `Request` over the original URL, method,
-   headers (dropping `content-length`), and modified JSON body. Untouched
-   requests are not rebuilt.
+   headers (dropping `content-length` and `content-encoding`), and modified JSON
+   body. Untouched requests are not rebuilt.
 
 Tokens are retained until TTL expiry so a provider retry of the same outgoing
-request rewrites identically. Tokens are completely replaced in the final body,
-so two identical histories produce byte-identical rewritten bodies (Q10).
-Title, compaction, and transient generate requests are never media-rewritten;
-any token-shaped text that appears in them is replaced with a not-delivered
-note.
+request rewrites identically. When the body parses, tokens are completely
+replaced in the final body, so two identical histories produce byte-identical
+rewritten bodies (Q10). Title, compaction, and transient generate requests are
+never media-rewritten; when their bodies parse, any token-shaped text in them
+is replaced with a not-delivered note. A body that cannot be decoded or parsed
+is sent unchanged, as noted in step 1.
 
 ### Read-ref hydration
 
@@ -579,6 +596,9 @@ the package without approval.
 - OpenCode permissions and directory checks:
   <https://opencode.ai/docs/permissions>.
 - Model modality data: <https://models.dev/api.json> (retrieved 2026-12-21).
+- Live media verification: OpenCode `2.5.1`, `opencode-go/mimo-v2.6-flash`,
+  2026-12-21. A generated speech WAV was transcribed and a generated MP4 test
+  pattern was described through the request rewrite; no tool calls were made.
 - OpenCode `2.5.1` protocol and plugin contracts: `@opencode/ai` `2.5.1`
   (`dist/protocols/openai-chat.js` `lowerMedia` and `lowerUserMessage`),
   `@opencode/plugin` `2.5.1` (`dist/promise/session.d.ts`, `tool.d.ts`), and
