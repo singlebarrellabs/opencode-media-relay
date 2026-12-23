@@ -92,8 +92,7 @@ read; file refs from read results are digest-bound to the stock bytes.
 All publishing runs from GitHub Actions through npm trusted publishing (OpenID
 Connect, OIDC); do not publish from a local shell.
 `.github/workflows/ci.yml` is the single workflow file and the filename
-configured on npm. This repository is private, so npm rejects provenance
-attestations (`--provenance`); publish runs without provenance.
+configured on npm. CI publishes with npm provenance attestations.
 
 - `test` runs on `main`, pull requests (PRs), `v*-beta*` tags, and merge
   groups: `npm ci`, typecheck, lint, and Vitest.
