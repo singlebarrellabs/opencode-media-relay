@@ -294,12 +294,12 @@ jobs:
           echo "create=true" >> "$GITHUB_OUTPUT"
           git tag "v$V"
           git push origin "v$V"
-      - uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3
+      - uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3
         if: steps.changes.outputs.changed == 'true' && steps.channel.outputs.tag == 'latest' && steps.tag.outputs.create == 'true'
         with:
           tag_name: v${{ steps.tag.outputs.published }}
           generate_release_notes: true
-      - uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3
+      - uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3
         if: steps.changes.outputs.changed == 'true' && github.ref_type == 'tag'
         with:
           tag_name: ${{ github.ref_name }}
