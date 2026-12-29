@@ -34,7 +34,7 @@
     "@opencode/plugin": "2.5.1"
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.6.11",
+    "@biomejs/biome": "^2.6.12",
     "@types/node": "^26.6.6",
     "markdownlint-cli2": "^0.25.0",
     "typescript": "^7.0.2",
