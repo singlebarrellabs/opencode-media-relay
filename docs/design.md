@@ -83,8 +83,9 @@ attached audio and video. Audio/video generation is out of scope.
   (`pdf-reader` currently uses `opencode-go/muse-ember-1.1`), so implementation
   inspects active config and does not reset existing work.
 - **OpenCode API contracts.** Built and type-checked against
-  `@opencode/plugin` `2.5.1`, `@opencode/schema` `2.5.1`, and `@opencode/ai`
-  `2.5.1`, matching the installed OpenCode `2.5.1`; see References. Hook shapes
+  `@opencode/plugin` `2.6.7`, `@opencode/schema` `2.6.7`, and `@opencode/ai`
+  `2.6.7`, matching the versions pinned in `package.json` and
+  `package-lock.json`; see References. Hook shapes
   are validated at runtime, and a dedicated e2e test proves all four
   registrations fire before feature scenarios are accepted. The plugin fails
   closed if an expected shape is absent:
@@ -196,7 +197,7 @@ Options are validated in `setup`; invalid values fall back to defaults so a bad
 configuration cannot prevent OpenCode from loading other plugins.
 
 - `maxItemBytes`, default `20971520`: raw bytes, `1024` to `37500000`; keeps
-  base64 under 50 MB.
+  base64 at most 50 MB.
 - `maxRequestBytes`, default `20971520`: raw bytes per primary request, `1024`
   to `37500000`.
 - `maxItemsPerRequest`, default `8`: integer, `1` to `64`.
