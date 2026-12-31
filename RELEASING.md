@@ -1,6 +1,6 @@
 # Releasing
 
-Publishing runs only in GitHub Actions through npm trusted publishing (OpenID
+Publishing runs in GitHub Actions through npm trusted publishing (OpenID
 Connect, OIDC), with npm provenance attestations. Do not publish from a local
 shell.
 
@@ -18,15 +18,17 @@ configured as the npm trusted publisher; keep that name.
     the newest stable `vX.Y.Z` tag. Non-shipping paths are `package-lock.json`,
     `.github/*`, `test/*`, and `AGENTS.md`; `package.json` changes are
     non-shipping when they only touch `version` or inert devDependencies
-    (`@biomejs/biome`, `markdownlint-cli2`), or when `overrides` changes while
-    there are no runtime dependencies. Everything else ships, including `src/`,
-    `docs/`, `README.md`, and shipping `package.json` fields.
+    (`@biomejs/biome`, `@types/node`, `markdownlint-cli2`, `vitest`), or when
+    `overrides` changes while there are no runtime dependencies. Everything
+    else ships, including `src/`, `docs/`, `README.md`, and shipping
+    `package.json` fields.
     The published version is the higher of the newest stable `vX.Y.Z` tag and
     the registry `latest`, plus a patch. An intentional higher version in
     `package.json` is published as-is. A version conflict on `latest` bumps a
-    patch and retries (up to two bumps); transient failures retry up to five
-    times. After publishing, CI pushes a `vX.Y.Z` tag and creates a GitHub
-    release. Force pushes skip publishing until the next ordinary push.
+    patch and retries (up to two bumps); the workflow makes up to five publish
+    attempts for transient failures. After publishing, CI pushes a `vX.Y.Z` tag
+    and creates a GitHub release. Force pushes skip publishing until the next
+    ordinary push.
   - `v*-beta*` tag: requires a `vX.Y.Z-beta.N` tag; publishes that version to
     `beta` and creates a prerelease GitHub release.
   - Manual dispatch on `main`: publishes the next `-beta.X` staging version

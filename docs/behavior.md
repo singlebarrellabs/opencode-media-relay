@@ -48,7 +48,7 @@ built-in `read` tool.
 ## Limits
 
 - `maxItemBytes` (default `20971520`, range `1024` to `37500000`) caps each
-  item and keeps its base64 encoding under 50 MB.
+  item and keeps its base64 encoding at most 50 MB.
 - `maxRequestBytes` (default `20971520`, range `1024` to `37500000`) caps raw
   media bytes per primary request.
 - `maxItemsPerRequest` (default `8`, range `1` to `64`) caps media items per

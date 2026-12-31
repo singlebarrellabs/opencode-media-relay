@@ -95,19 +95,18 @@ npm run check
 `npm run check` runs Biome, `markdownlint-cli2`, `tsc --noEmit`, Vitest, and the
 end-to-end suite against the installed OpenCode binary with a loopback mock
 provider. The end-to-end suite generates synthetic fixtures and needs no
-credentials. CI runs `npm ci`, `npm run typecheck`, `npm run lint`, and
-`npm test` on Node 24.
+credentials. Continuous integration (CI) runs `npm ci`, `npm run typecheck`,
+`npm run lint`, and `npm test` on Node 24.
 
 ## Releases
 
-Publishing runs only in GitHub Actions through npm trusted publishing (OpenID
+Publishing runs in GitHub Actions through npm trusted publishing (OpenID
 Connect, OIDC) with provenance attestations from
 `.github/workflows/ci.yml`; do not publish from a local shell. Shipping pushes
-to `main` publish a patch and release; same-repo, non-draft, non-dependabot pull
-requests publish a beta. Full rules and version derivation are in
-[RELEASING.md](RELEASING.md).
+to `main` publish the next release (a patch unless `package.json` holds a
+higher version); same-repo, non-draft, non-dependabot pull requests publish a
+beta. Full rules and version derivation are in [RELEASING.md](RELEASING.md).
 
 ## License
 
-`package.json` declares the MIT license. This repository does not include a
-`LICENSE` file.
+Released under the MIT license; see [LICENSE](LICENSE).
